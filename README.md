@@ -1,0 +1,2 @@
+# Power-Apps-ile-Microsoft-Purview-HR-Data-Connector-S-recini-Otomatikle-tir
+Microsoft Purview HR Data Connector, Insider Risk Management için standart CSV şemalarına ihtiyaç duyar. Excel’de manuel veri düzenlemek hata ve gecikme riski taşır. Power Apps ile doğrulanmış bir giriş arayüzü oluşturup kayıtları otomatik olarak CSV/konektör akışına dönüştürmek; süreci daha güvenli, izlenebilir ve sürdürülebilir kılar.
