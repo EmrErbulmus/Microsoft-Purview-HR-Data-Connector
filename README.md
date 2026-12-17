@@ -2,12 +2,13 @@
 
 ![HR Data Connector uçtan uca mimari kapak görseli](assets/hr-data-connector-kapak.png)
 
-> **Teknik makale / uygulama rehberi** · Dil: Türkçe · Senaryo: *Employee resignation* · Son doğrulanmış laboratuvar aktarımı: **9 Aralık 2026**  
-> **Önemli:** Bu depo, gerçek uygulama ya da çalıştırılabilir Power Platform Solution export'u değil, adım adım uygulanabilir bir **teknik dokümantasyon ve örnekler paketidir**. GitHub'a gerçek İK verisi, secret, erişim belirteci veya tenant'a özgü export yüklemeyin.
+Bu rehber, Microsoft Purview **Insider Risk Management (IRM)** için *Employee resignation* verisinin nasıl hazırlanıp aktarılacağını anlatır. Depo bir teknik rehber ve örnekler içerir; kurulmuş bir uygulama, akış paketi veya üretim doğrulaması sunmaz. Gerçek İK verilerini, ortam bilgilerini veya kimlik bilgilerini depoya koymayın.
+
+> **Fiilî kurulum sırası: [5. SharePoint](#5-sharepoint-alanını-hazırlama) → [7. Entra ID](#7-entra-id-uygulama-kaydı-ve-kimlik-doğrulama) → [6. Purview](#6-microsoft-purview-hr-data-connector-oluşturma) → [8. Flow 2](#8-power-automate-flow-2-sharepoint--purview).** Ardından 9–12. bölümlerde Flow 1'i, uygulamayı, erişimi ve testleri tamamlayın. Purview sihirbazı, Entra uygulamasının **Application (client) ID** değerini ister.
 
 ## İçindekiler
 
-1. [Amaç, kapsam ve sonuç](#1-amaç-kapsam-ve-sonuç)
+1. [Amaç, kapsam ve beklenen sonuç](#1-amaç-kapsam-ve-beklenen-sonuç)
 2. [Mimari ve veri akışı](#2-mimari-ve-veri-akışı)
 3. [Ön koşullar ve sorumluluklar](#3-ön-koşullar-ve-sorumluluklar)
 4. [CSV veri modeli](#4-csv-veri-modeli)
@@ -18,329 +19,321 @@
 9. [Power Automate Flow 1: Power Apps → SharePoint](#9-power-automate-flow-1-power-apps--sharepoint)
 10. [Power Apps: çoklu çalışan seçimi ve Power Fx](#10-power-apps-çoklu-çalışan-seçimi-ve-power-fx)
 11. [Kullanıcı paylaşımı ve run-only yetkileri](#11-kullanıcı-paylaşımı-ve-run-only-yetkileri)
-12. [Uçtan uca test ve kanıtlar](#12-uçtan-uca-test-ve-kanıtlar)
+12. [Uçtan uca test ve doğrulama](#12-uçtan-uca-test-ve-doğrulama)
 13. [Sık karşılaşılan hatalar](#13-sık-karşılaşılan-hatalar)
-14. [Müşteri tenant'ına taşıma / ALM](#14-müşteri-tenantına-taşıma--alm)
-15. [Üretim güvenliği, işletim ve sınırlamalar](#15-üretim-güvenliği-işletim-ve-sınırlamalar)
-16. [Kaynaklar](#16-kaynaklar)
+14. [İşletim, güvenlik ve sınırlamalar](#14-işletim-güvenlik-ve-sınırlamalar)
+15. [Kaynaklar](#15-kaynaklar)
 
-## 1. Amaç, kapsam ve sonuç
+## 1. Amaç, kapsam ve beklenen sonuç
 
-İnsan kaynakları ekibinin çalışan ayrılışı olaylarını tek tek CSV hazırlamadan Microsoft Purview **Insider Risk Management (IRM)** kullanımına uygun biçimde iletebilmesini hedefledik. Kullanıcı, bir Power Apps canvas uygulamasında **birden çok çalışanı** seçiyor, istifa bildirimi tarihini ve son çalışma tarihini giriyor; arka planda iki Power Automate akışı çalışıyor.
+![Amaç, kapsam ve beklenen sonuç](assets/01.png)
 
-**Laboratuvarda doğrulanan çıktı:** 9 Aralık 2026 tarihinde Purview HR Connector yönetim günlüğünde bir çoklu kullanıcı denemesi için `Import status: Succeeded`, `Records saved: 4`, `Records skipped: 0` görüldü; tamamlanma zamanı **07:23:36 UTC** idi. Bu, dört CSV kaydının connector tarafından kabul edildiğini gösterir. **Bir IRM alarmının üretildiğini veya ayrı kullanıcı hesabından uçtan uca üretim kullanımının kanıtlandığını göstermez.** Test ekranlarında lisans uygunluğu uyarısı da görülmüştür; müşteri ortamında lisans ayrıca kontrol edilmelidir.
+**Amaç.** Yetkili İK kullanıcısı, elle CSV hazırlamadan bir veya birden çok çalışan için ayrılış bilgisi girebilsin. Kullanıcıları seçer, istifa bildirimi ve son çalışma tarihlerini girer; uygulama her çalışan için bir CSV satırı üretir.
 
-Yapının son sürümünde:
+**Kapsam.** Canvas uygulaması girişi toplar, Flow 1 CSV dosyasını kısıtlı bir SharePoint kitaplığına yazar, Flow 2 yeni dosyayı Purview HR Data Connector'a gönderir. Yalnızca *Employee resignation* ele alınır. Bir gönderimde tüm seçili çalışanlara aynı tarihler uygulanır. Çalışan başına farklı tarihler, diğer İK senaryoları ve IRM politika tasarımı bu örneğin kapsamı dışındadır.
 
-| Bileşen | Görev | Örnek ad |
-| --- | --- | --- |
-| Power Apps Canvas App | Kullanıcı ve tarihleri toplar; CSV metnini üretir | `HR_Data_Connector_App` |
-| Flow 1 | CSV metnini alıp SharePoint'e yazar | `PA_HR_CreateCSV_MultiUser` |
-| SharePoint | Incoming klasöründe geçici CSV dosyası tutar | `IRM_HR_DataConnector_Files/Incoming` |
-| Flow 2 | Yeni dosyayı okuyup kimlik doğrular ve gönderir | `PA_HR_UploadToPurview` |
-| Purview HR Data Connector | Resignation alan eşlemesi ve içeri alım | `HR_Employee_Resignation` |
-| IRM | İlgili politikalar ve sinyallerle risk değerlendirmesi | Müşteri ortamında ayrıca yapılandırılır |
-
-> **Gerçek kurulum ayrıntısı:** Laboratuvar ekranlarında SharePoint *Folder Path* zaman zaman `/IRM_HR_DataConnector/Incoming`, belge kitaplığı ise `IRM_HR_DataConnector_Files` biçiminde yer almıştır. Bu değerler aynı kaynak anlamına gelmeyebilir. Kendi ortamınızda **Site Address + Library Name + Folder Path** üçlüsünü arayüzden doğrulayın; bu belgeye bakıp yol tahmin etmeyin.
+**Beklenen sonuç.** Üç ayrı durumu izleyin: **kayıt/dosya oluşturuldu ≠ Purview kaydı kabul etti ≠ IRM uyarısı üretildi.** SharePoint dosyası yalnızca yazmayı doğrular; yükleme isteğinin HTTP başarısı bile satırların kabul edildiğini göstermez. Satır kabulünü Purview connector günlüğünden doğrulayın. IRM uyarısı ise ilgili etkin politikanın kapsamına, sinyallere ve değerlendirme koşullarına bağlıdır.
 
 ## 2. Mimari ve veri akışı
 
+![Power Apps'ten Purview'a veri akışı](assets/02.png)
+
 ```mermaid
 flowchart TD
- A[Yetkili İK kullanıcısı] --> B[Power Apps: çoklu çalışan + tarihler]
- B -- "CSVContent (tek metin, N veri satırı)" --> C[Flow 1: PA_HR_CreateCSV_MultiUser]
- C -- "Create file" --> D[(SharePoint: Incoming)]
- D -- "When a file is created" --> E[Flow 2: PA_HR_UploadToPurview]
- E -- "OAuth 2.0 client credentials" --> F[Microsoft Entra ID]
- F -- "Access token" --> E
- E -- "CSV + token + connector Job ID" --> G[Microsoft Purview HR Data Connector]
- G --> H[Admin Logs: kayıt kabul/atlama sonucu]
- G -. "İlgili politika tanımlıysa" .-> I[Insider Risk Management]
+  A[Yetkili İK kullanıcısı] --> B[Power Apps: çalışanlar ve tarihler]
+  B -->|CSVContent| C[Flow 1: PA_HR_CreateCSV_MultiUser]
+  C -->|Create file| D[(SharePoint Incoming)]
+  D -->|Yeni dosya| E[Flow 2: PA_HR_UploadToPurview]
+  E -->|Client credentials| F[Microsoft Entra ID]
+  F -->|Erişim belirteci| E
+  E -->|CSV + belirteç + Job ID| G[Purview HR Data Connector]
+  G --> H[Connector günlüğü: kayıt işleme sonucu]
+  G -.-> I[IRM: ilgili politika kapsamında değerlendirme]
 ```
 
-**Sorumluluk ayrımı:** Power Apps hassas Purview kimlik bilgisini tutmaz; birinci flow yalnızca dosya oluşturur; ikinci flow kimlik doğrular ve yükler. SharePoint, dosya bazında hata ayıklamaya ve denetim izine yardım eder; ancak **veri sınıflandırması ve saklama politikası** gerektirir. CSV dosyasının yazılması sadece Flow 1 başarısıdır; Flow 2 ya da Purview kabulü değildir. Purview kabulü de otomatik IRM uyarısı demek değildir.
+Power Apps'ye Purview kimlik bilgisi verilmez. Flow 1 yalnızca SharePoint yazma işlemini ve sonucunu yönetir. Flow 2, SharePoint okuma bağlantısı ve Entra uygulama kimliğiyle ayrı çalışır. SharePoint ara depodur; erişim, saklama ve silme kuralları tanımlanmalıdır.
 
 ## 3. Ön koşullar ve sorumluluklar
 
-Aşağıdaki kontroller kurulumdan **önce** tamamlanmalıdır:
+![Kurulum ön koşulları ve sorumluluklar](assets/03.png)
 
-- **Purview / uyumluluk yöneticisi:** Desteklenen tenant/cloud, **Data Connector Admin** yetkisi, hedef HR senaryosu, IRM politika kapsamı, lisans ve veri işleme onayını belirler.
-- **Entra yöneticisi:** Uygulama kaydı, gerekli izinler ve yönetici onayını güncel Microsoft dökümantasyonu ile doğrular; kimlik bilgisi rotasyonunu tanımlar.
-- **Power Platform yöneticisi:** Uygun environment, DLP politikaları, canvas app ve flow lisanslarını, HTTP/Premium connector kullanımını kontrol eder.
-- **SharePoint yöneticisi:** Yetki sınırlandırılmış site/kitaplık oluşturur; kalıcılık, saklama ve erişim denetimini tanımlar.
-- **İK süreç sahibi:** Gerçek istifa bildirimi verisinin doğruluğundan, kimlerin kayıt gireceğinden ve kişisel veri mevzuatından sorumludur.
-- **Ağ yöneticisi:** Microsoft belgesinde belirtilen `webhook.ingestion.office.com` erişimini ve kuruluşun proxy/çıkış kısıtlarını kontrol eder.
-
-Kurulum için [Power Apps](https://make.powerapps.com), [Power Automate](https://make.powerautomate.com), [Microsoft Purview](https://purview.microsoft.com) ve müşteri SharePoint sitesi gerekir. Ekran adları ve portal navigasyonu sürüme göre değişebilir.
-
-**Dağıtımdan önce cevaplanacak kararlar:** Hangi çalışanlar kaydedilebilir? Veriler kaç gün tutulacak? İki kullanıcı aynı olayı gönderirse ne olacak? Başarısız dosya kim tarafından düzeltilecek? Secret kime ait ve nasıl yenilenecek? Kimler run-only kullanabilir? Bu soruların cevabı, yalnızca demo başarısına bakılarak varsayılamaz.
+- **Purview ve uyumluluk:** Connector oluşturacak kullanıcı için **Data Connector Admin**, desteklenen bulut, ilgili Purview/IRM lisansları, veri işleme onayı ve politika kapsamını kontrol edin.
+- **Entra ve kasa:** Uygulama kaydı açma yetkisini, gizli dizi kasasını, yalnız gerekli okuma yetkisini ve rotasyon sorumlusunu belirleyin.
+- **Power Platform:** Doğru ortamı seçin; DLP politikalarının SharePoint, Office 365 Users, HTTP ve kullanılıyorsa Azure Key Vault bağlantılarına birlikte izin verdiğini doğrulayın. Canvas app, akış ve Premium eylem lisanslarını ilgili yöneticiyle kontrol edin.
+- **SharePoint ve İK:** Site sahibi, akış bağlantı kimlikleri, yetkili İK kullanıcıları, veri saklama süresi, tekrar işleme ve hata inceleme sorumluları ayrı ayrı tanımlansın.
+- **Ağ:** Ticari bulut için Microsoft Learn'de belirtilen `webhook.ingestion.office.com` erişimini kuruluşun çıkış ve güvenlik duvarı kurallarına göre kontrol edin. Farklı bulutlarda ilgili resmi kılavuzu kullanın.
 
 ## 4. CSV veri modeli
 
-Microsoft Purview'da *Employee resignation* için örnek sütunlar:
+![Çalışan ayrılışı CSV şeması](assets/04.png)
 
 ```csv
 UserPrincipalName,ResignationDate,LastWorkingDate
-user1@example.com,2026-12-09T00:00:00Z,2026-12-20T00:00:00Z
-user2@example.com,2026-12-09T00:00:00Z,2026-12-20T00:00:00Z
 ```
 
-Aynı örnek `examples/sample-resignation.csv` altında mevcuttur. Bu UPN'ler **hayalîdir**, gerçek veri değildir. Sütun adları connector oluşturulurken farklı olabilir; **CSV sütunu ↔ Purview alanı eşlemesi bire bir yapılmalıdır**. `UserPrincipalName` Entra kullanıcı kimliğidir. `ResignationDate` istifanın bildirildiği / resmi ayrılış bilgisinin tarihi, `LastWorkingDate` çalışılan son gündür; birbirlerinden farklı olabilirler. Microsoft Learn, son çalışma tarihinin yükleme anına göre **altı aydan eski veya bir yıldan ileride olmaması** gerektiğini belirtir. Tarihler ISO 8601 formatında üretilmelidir. Demo `T00:00:00Z` kullanmıştır: bu, bir yerel saat çevrimi değil **UTC gece yarısı** demektir. Saat dilimi ve tarih semantiğini İK ile teyit edin.
+[Örnek CSV](examples/sample-resignation.csv) bu başlığı ve değiştirilecek yer tutucuları içerir; **olduğu gibi gönderilmez**. Deneme için onaylı ortamda yalnız sentetik test hesaplarını kullanın, tarih yer tutucularını güncel test tarihleriyle değiştirin. Gerçek UPN veya test çıktısı depoya girmez.
 
-Dosyayı kontrol ederken:
+| Sütun | Anlamı |
+| --- | --- |
+| `UserPrincipalName` | Entra kullanıcı asıl adı; e-posta takma adı veya görünen ad değil. |
+| `ResignationDate` | İstifa bildirimi veya resmi ayrılış bildirimi tarihi. |
+| `LastWorkingDate` | Son çalışma tarihi. Başvuru dokümanına göre yüklemeden altı aydan daha eski veya bir yıldan daha ileri olmamalı. |
 
-1. UTF-8 olarak saklandığını ve sütun ayıracının virgül olduğunu kontrol edin.
-2. Başlık satırı tam bir kez bulunsun, her çalışana bir veri satırı düşsün.
-3. Satır sayısı ile `CountRows(cmbEmployee.SelectedItems)` eşit olsun; boş UPN / mükerrer kullanıcı / ters tarih olmasın.
-4. Excel hücre genişliğinden kaynaklı kırpılmayı **bozuk CSV** ile karıştırmayın; düz metin editörüyle kontrol edin.
-5. Entegrasyonunuzun CSV dosyasında tırnak/virgül/yeni satır kaçışını test edin; çalışan UPN'si için beklenmeyen karakterleri reddedin veya güvenli biçimde kaçışlayın.
+Sütun adları örnektir; Purview eşlemesi dosyadaki başlıkları kullanmalıdır. UTF-8, virgül ayıracı ve tek başlık satırı kullanın. Her çalışana bir satır düşmeli; boş veya mükerrer UPN ve ters tarih sırası olmamalı. Bölüm 10 tarihleri ISO 8601 biçiminde `YYYY-MM-DDT00:00:00Z` olarak çıkarır; bu **UTC gece yarısıdır**, yerel saatin UTC'ye dönüşümü değildir. İK ile tarih semantiğini doğrulayın. Microsoft Learn'deki dosya başına sınırı kontrol edin; daha büyük partileri ayrı dosyalara bölün. Excel'in görünümüne değil, düz metin içeriğine ve CSV ayrıştırma sonucuna bakın.
 
 ## 5. SharePoint alanını hazırlama
 
-1. SharePoint yönetiminde müşteri onaylı bir site oluşturun veya var olanı kullanın. Örnek site görünen adı: `IRM-HRDATA`.
-2. Site contents → **New → Document library** ile İK veri aktarımına özel bir kitaplık oluşturun. Laboratuvar örneği: `IRM_HR_DataConnector_Files`.
-3. Kitaplık içinde `Incoming` klasörünü oluşturun. Üretim için `Processed` ve `Failed` klasörlerini de **tasarlayın**; önceki testte otomatik taşıma/yönetim tamamlandığı doğrulanmamıştır.
-4. İlgili akış bağlantı hesabına yalnızca gereken site/kitaplık izinlerini tanımlayın; tüm çalışanlara kitaplık erişimi vermeyin.
-5. Dosya adlarını benzersiz üretin; örnek desen: `HR_Resignation_yyyyMMdd_HHmmss_GUID.csv`.
-6. Kitaplıkta sürümleme, yaşam döngüsü, sınıflandırma, gizlilik ve erişim günlüklerini kurum politikasına uygun ayarlayın.
+![Özel SharePoint sitesi, belge kitaplığı ve klasörleri](assets/05.png)
 
-**Yapılandırma kanıtı:** Flow 1'in `Create file` adımında `Site Address` seçili siteye, `Folder Path` gerçek Incoming yoluna, `File Name` dosya adı ifadesine, `File Content` ise CSV metni çıktısına bağlanmalıdır. SharePoint'te ad/yol eşlemesini gözle doğrulayın; yalnızca örnek isimle devam etmeyin.
+1. Microsoft 365 uygulama başlatıcısından **SharePoint**'i açıp SharePoint başlangıç sayfasına gidin. **Create site → Team site** seçin. Seçenek yoksa site oluşturma yetkisi olan yöneticiden isteyin.
+2. Site adı olarak örneğin `IRM-HRDATA` yazın. Gizlilik ayarında **Private – only members can access this site** seçin. Oluşturmayı tamamlayın; sahipleri ve üyeleri yalnızca yetkili kişilerle sınırlayın.
+3. Yeni sitenin menüsünden veya **Settings** dişlisinden **Site contents → New → Document library** seçin. Gerekirse **Blank library** ile başlayın. `IRM_HR_DataConnector_Files` adını girip **Create** seçin.
+4. **Site contents** üzerinden `IRM_HR_DataConnector_Files` kitaplığını açın. Kitaplık kökünde **New → Folder** (bazı arayüzlerde **New Folder**) seçip `Incoming` oluşturun. Kitaplığın köküne dönüp aynı adımla `Processed` ve `Failed` oluşturun. Bunlar kardeş klasörlerdir; **varsayılan olarak dosya taşımazlar**. Son iki klasörü yalnızca elle veya ayrıca tasarlanmış bir taşıma/karantina süreciyle kullanın.
+5. Site sahibi erişimi yönetir. Flow 1 bağlantısına `Incoming`'e dosya yazmak, Flow 2 bağlantısına `Incoming`'i ve dosyalarını okumak için gereken en dar erişimi verin. Otomatik taşıma eklenmedikçe Flow 2'ye yazma/taşıma hakkı vermeyin. İK kullanıcıları onaylı akış bağlantısıyla çalışıyorsa kitaplığı kendileriyle doğrudan paylaşmak zorunda değilsiniz; ayrıntılar [11. bölümde](#11-kullanıcı-paylaşımı-ve-run-only-yetkileri).
+6. Tasarımcıda siteyi (**Site Address**), kitaplığı (**Library Name**) ve klasörü (**Folder** veya **Folder Path**) seçicilerden doğrulayın. Örnek gösterim: `https://<sharepoint-host>/sites/IRM-HRDATA` ve `/<kitaplık-yolu>/Incoming`. Bunlar gerçek adresler değildir; kitaplığın görünen adı URL yolundan farklı olabilir. Flow 1'in yazdığı ve Flow 2'nin izlediği konum aynı olmalıdır.
+
+Bağlayıcı alanları için [SharePoint bağlayıcı başvurusu](https://learn.microsoft.com/en-us/connectors/sharepointonline/) kullanılabilir.
 
 ## 6. Microsoft Purview HR Data Connector oluşturma
 
-1. Purview portalına Data Connector Admin yetkisine sahip hesapla girin.
-2. **Settings → Data connectors** (arayüz sürümüne göre menü konumu değişebilir) bölümüne gidin; **Add connector → HR** senaryosunu açın.
-3. **Employee resignation** veri türünü seçin; kuruluş için anlamlı bir connector adı kullanın. Laboratuvarda `HR_Employee_Resignation` adı kullanıldı.
-4. CSV şemasının `UserPrincipalName`, `ResignationDate`, `LastWorkingDate` alanlarını ilgili veri türlerine eşleyin; örnek dosya ile eşlemeyi kontrol edin.
-5. Connector oluşturulunca bu connector'a ait **Job ID** değerini alın. Job ID tenant'a/connector'a özgüdür; bu depoya yazmayın.
-6. Admin Logs ekranını ve connector durumunu inceleyin; testten önce test kayıtlarının politikalar üzerindeki etkisini onaylayın.
+![Purview HR connector ve sütun eşlemesi](assets/06.png)
 
-Microsoft'un resmi HR import kılavuzu, uygulama kaydı, connector oluşturma ve örnek yükleme yöntemi için temel kaynaktır: [Set up a connector to import HR data](https://learn.microsoft.com/en-us/purview/import-hr-data). API ayrıntılarını güncel belge ve Microsoft örnek paketi üzerinden doğrulayın.
+> **Ön koşul: 7. bölümü önce uygulayın.** Sihirbazın bağlantı adımı Entra **Application (client) ID** ister. Buraya **Directory (tenant) ID**, Secret ID veya secret değeri yazılmaz.
+
+1. [Microsoft Purview](https://purview.microsoft.com) portalına **Data Connector Admin** yetkisiyle girin. **Settings → Data connectors → My connectors → Add connector → HR** seçin; seçenek **HR (preview)** olarak da görünebilir.
+2. **Setup the connection** kartında uygulama kimliğini ve bağlayıcı adını girin. Örnek ad: `HR_Employee_Resignation`. **Next** seçin.
+3. **HR scenarios** ekranında yalnızca **Employee resignation** seçin. Dosya eşlemesinde **Manually provide the mapping details** seçip alanları `UserPrincipalName`, `ResignationDate`, `LastWorkingDate` başlıklarına bağlayın. Alternatif olarak onaylı sentetik örnekle **Upload a sample file** yolunu kullanıp sütunları listeden seçin. Bir tek senaryo için ek `HRScenario` sütunu gerekmez.
+4. **Review → Finish** ile oluşturun. Özet ekranından (veya bağlayıcıyı açıp ayrıntılardan) **Connector job ID** değerini alın; güvenli ortam yapılandırmasına kaydedin. Flow 2 bunu ilgili HR connector'ı hedeflemek için kullanır. **Done** seçin.
+5. [8. bölümdeki](#8-power-automate-flow-2-sharepoint--purview) testi izlemek için aynı bağlayıcının **Progress** alanını kullanın. Bağlayıcının listelenmesi henüz veri gönderildiği anlamına gelmez.
 
 ## 7. Entra ID uygulama kaydı ve kimlik doğrulama
 
-1. Müşteri Entra yönetim merkezinde **App registrations → New registration** ile kuruluşa ait bir app registration oluşturun.
-2. Müşteri politikasına göre single-tenant hesap türünü, gerekli izinleri ve admin consent adımlarını resmi HR Connector kılavuzuyla uyumlu tanımlayın.
-3. **Tenant ID** ve **Application (Client) ID** değerlerini güvenli yapılandırma deposuna kaydedin.
-4. Yükleme için gereken **client credential** yöntemini (örnek kurulumda client secret) tanımlayın. Secret'ın *değerini* GitHub, Power Fx veya normal environment variable içinde paylaşmayın. Uygun ise güvenli secret store / sertifika desteğini değerlendirin.
-5. Flow 2'de token alma adımına tenant kimliği, client ID, credential ve **doğru resource/scope** bilgisini bağlayın. `Resource` **Tenant ID değildir**. Bu değer ve OAuth token endpoint sürümü kullanılan Microsoft şablonuyla eşleşmelidir.
-6. Kimlik bilgisi için sahibi, sona erme tarihi, yenileme süreci ve olağanüstü erişim prosedürü belirleyin.
+![Entra uygulama kimliği, kiracı kimliği ve güvenli kimlik bilgisi](assets/07.png)
 
-Laboratuvar şablonunda OAuth 2.0 **client credentials** kullanılıyordu. Tasarım örneği (çalışan bir istek değil, bilinçli olarak placeholder bırakılmıştır):
+1. [Microsoft Entra admin center](https://entra.microsoft.com) içinde doğru dizini seçin. **Entra ID → App registrations → New registration** yolunu açın.
+2. Açıklayıcı bir ad girin. **Supported account types** bölümünde **Accounts in this organizational directory only (Single tenant)** seçin. Bu akış kullanıcı oturumu açmayan bir daemon gibi çalışır; **Redirect URI** alanını boş bırakın. **Register** seçin.
+3. Yeni kaydın **Overview** ekranından **Directory (tenant) ID** ve **Application (client) ID** değerlerini güvenli yapılandırmaya alın. İlki Flow 2'nin token isteğinde dizini belirtir; ikincisi hem Purview bağlantı ayarına (6. bölüm) hem Flow 2'nin token isteğine gider. **Object ID** bunlardan biri değildir.
+4. **Certificates & secrets → Client secrets → New client secret** seçin. Açıklama ve kurum politikasına uygun **Expires** süresi seçip **Add** deyin.
+5. Aynı ekranda yeni secret'ın **Value** sütununu **hemen** Azure Key Vault gibi onaylı bir kasaya kopyalayın. **Secret ID** kimlik doğrulama değeri değildir; ekrandan ayrıldığınızda **Value** tekrar görüntülenemez. Depoya, Power Fx'e, düz metin akış parametresine, günlük veya ekran görüntüsüne yazmayın. Kaybolursa yenisini oluşturun ve kullanılmayanı iptal edin.
+6. Bu akış için sırf uygulama kaydı açıldı diye Microsoft Graph izinleri eklemeyin veya yönetici onayı vermeyin. Office 365 Users araması ayrı bir Power Apps bağlantısıdır. Yalnızca belgelenmiş ve kurumca onaylı izinleri kullanın; secret sahibini, rotasyon tarihini ve acil iptal sürecini belirleyin.
 
-```http
-POST https://login.microsoftonline.com/{TENANT_ID}/oauth2/token
-Content-Type: application/x-www-form-urlencoded
-
-client_id={CLIENT_ID}&client_secret={SECRET_FROM_SECURE_STORE}&grant_type=client_credentials&resource={VERIFIED_RESOURCE}
-```
-
-Modern v2.0 token endpoint'leri `scope` kullanır; eski `resource` tabanlı şablonun parametrelerini v2.0 ile **karıştırmayın**. Entegrasyonda kullanılan sürümü ve izinleri müşteri ortamında belgeleyin.
+Başvurular: [Uygulama kaydetme](https://learn.microsoft.com/en-us/entra/identity-platform/quickstart-register-app) · [Kimlik bilgisi ekleme](https://learn.microsoft.com/en-us/entra/identity-platform/how-to-add-credentials).
 
 ## 8. Power Automate Flow 2: SharePoint → Purview
 
-Flow 2 arka uç entegrasyonunu gerçekleştirir. Laboratuvar, Microsoft örnek paketindeki HR import yaklaşımını SharePoint'e uyarladı. [Microsoft örnek script/flow kaynakları](https://github.com/microsoft/m365-compliance-connector-sample-scripts) ile en güncel resmi yönergeyi karşılaştırın; örnekleri kendi bağlantı ve veri yollarınıza uyarlamadan üretimde çalıştırmayın.
+![Flow 2 SharePoint uyarlaması: tetikleyici, içerik, kimlik doğrulama ve yükleme](assets/08.png)
 
-**8.1 Hazırlık:** Power Automate → **My flows** bölümünde örnek paketten içeri aktarılmış ya da yeni oluşturulmuş akışı açın; `PA_HR_UploadToPurview` olarak adlandırın. Paket import seçenekleri arayüz sürümüne göre değişebilir. Kopyalandığı ortamın OneDrive tetikleyicisini kullanmayın; giriş SharePoint olmalıdır.
+**8.1 — Resmî şablonu içeri alın.** [Microsoft Learn, Adım 7](https://learn.microsoft.com/en-us/purview/import-hr-data#step-7-upload-data-by-using-power-automate-templates) örneği **OneDrive for Business'ta yeni dosya** ile başlar. [ImportHRDataforIRM.zip](https://github.com/microsoft/m365-compliance-connector-sample-scripts/blob/main/ImportHRDataforIRM.zip) paketini Microsoft deposundan alın. Power Automate'te doğru ortamda **My flows → Import** açın, ZIP'i yükleyin, akışın adını ve **OneDrive for Business** bağlantısını ayarlayın, **Import → Open flow** seçin. Ardından akışın düzenleyicisini (**Edit**) açın ve SharePoint uyarlaması hazır olana kadar akışı kapalı tutun. Örnek akış adı: `PA_HR_UploadToPurview`.
 
-**8.2 Tetikleyici:** `SharePoint → When a file is created (properties only)` seçin. `Site Address`, `Library Name` ve `Folder` alanlarını gerçek `Incoming` konumuna ayarlayın. Sadece `.csv` dosyalarını işlemek için uzantı ve klasör kontrolleri ekleyin; alt klasörlerde yeniden tetikleme/döngü riskini test edin.
+![Akış listesinde yalnızca örnek Flow 2 adı](assets/08-list.png)
 
-**8.3 Dosya içeriği:** `SharePoint → Get file content` ekleyin. `File Identifier` = tetikleyicinin `Identifier` alanı. Tetikleyici **özellikleri** dosya gövdesi değildir; gövdeyi bu aksiyondan alın.
+Liste satırı yalnızca örnek adı gösterir; kart ayarlarını veya çalıştırma sonucunu göstermez. Aşağıdaki token ve yükleme kart adları **işlevsel adlardır**; ZIP'in içindeki eylem adları veya eşlemeler doğrulanmış değildir. İçe aktardığınız kopyada kart başlıklarına, girişlere ve varsa **Peek code / Code view** görünümüne bakın. Bu görünüm hassas değer içerebilir; paylaşmayın.
 
-**8.4 Ortam parametreleri:** Tenant ID, App ID, Job ID, doğrulanmış ingestion URI ve resource/scope değerini müşteri ortamının güvenli yapılandırmasından alın. Secret'ı Secure Inputs/Outputs etkin bir adımda güvenli kaynaktan eriştirin; tasarım ekranında açık bırakmayın.
+**8.2 — Belgelenen altı alanın karşılığını bulun.** Şablondaki yapılandırma kartlarını açın ve şu girdilerin nerede kullanıldığını izleyin. Tek bir kartta veya aynı adlarla görünmeleri şart değildir.
 
-**8.5 Token alma:** `HTTP → Get Access Token` aksiyonunda Microsoft şablonunun token endpoint, form-urlencoded gövde ve OAuth sürümünü kullanın. HTTP yanıtından `access_token` alanını ayrıştırmak için `Parse JSON` kullanın. Yanıtta hata durumlarını ele alın (401, invalid_client, invalid_resource vb.).
+| Microsoft Learn alanı | Kaynak / SharePoint uyarlaması |
+| --- | --- |
+| **App ID** | Entra **Application (client) ID**, bölüm 7. |
+| **App Secret** | Kasanın çalışma zamanında verdiği secret **Value**; Secret ID değil. |
+| **File location** | Özgün örnekte izlenen OneDrive for Business konumu; uyarlamada SharePoint **Site Address**, **Library Name**, **Folder**. |
+| **Job ID** | İlgili Purview HR bağlayıcısının **Connector job ID** değeri, bölüm 6. |
+| **Tenant ID** | Entra **Directory (tenant) ID**, bölüm 7. |
+| **URI** | Ticari bulut için belgelenen `https://webhook.ingestion.office.com/api/signals`. Buluta uygun değeri ayrı teyit edin. |
 
-**8.6 Dosya yükleme:** `HTTP → Upload CSV Data` aksiyonunda doğrulanmış ingestion URI'ye istek gönderin. Laboratuvar notlarında `https://webhook.ingestion.office.com/api/signals` adresi ve `jobId` query değeri yer aldı; **endpoint'in güncel ve ortam için desteklenen tam sözleşmesini Microsoft dokümanıyla doğrulamadan bu satırı hazır reçete gibi kullanmayın**. `Authorization: Bearer <access_token>` başlığını kullanın. Dosya yükleme için Power Automate'in **multipart/form-data** biçimindeki `$multipart` yapısını, `Content-Disposition: form-data; name="file"; filename="...csv"` ve `Get file content` dosya gövdesi ile oluşturun. `Content-Type` boundary üretimini platformun yönetip yönetmediğini test edin; elle uygunsuz boundary yazmayın.
+**8.3 — [SharePoint uyarlaması] Tetikleyiciyi değiştirin.** OneDrive tetikleyicisinin hangi kartlara dinamik içerik verdiğine bakın. Sonra onu **SharePoint → When a file is created (properties only)** ile değiştirin; silip yeniden eklediyseniz aşağıdaki dinamik alanları yeniden bağlayın. Tetikleyici kartını açın ve bağlantıyı kontrol edin:
 
-Sadece biçimi gösteren **şematik** istek:
+1. **Site Address:** Bölüm 5'te oluşturulan özel site.
+2. **Library Name:** `IRM_HR_DataConnector_Files` örnek kitaplığı.
+3. **Folder:** Seçiciden doğrudan `Incoming`. Alan kapalıysa gelişmiş parametrelerden açın.
+4. Bir **Condition** kartında tetikleyicinin gerçek dinamik alanlarını kullanın: **Is folder** *false*, **File name with extension** küçük harfe çevrildiğinde `.csv` ile bitiyor ve **Folder path** yalnızca doğrudan `Incoming` yoluyla eşleşiyor. Yolun baştaki/sondaki `/` farkını tutarlı biçimde normalize edin, ön ek testiyle alt klasörleri yanlışlıkla dahil etmeyin. Tasarımcı etiketleri değişirse çıkan alanları sentetik bir denemeyle doğrulayın; iç alan adlarını tahmin etmeyin. **Yes** dalı dosyayı işler; **No** dalı dosya okuma, token alma ve yüklemeyi çalıştırmaz. Dilerseniz aynı ölçütleri daha sonra tetikleyici koşuluna taşıyın.
 
-```text
-HTTP POST {VERIFIED_INGESTION_URI}?jobId={CONNECTOR_JOB_ID}
-Authorization: Bearer {ACCESS_TOKEN}
-Body: multipart/form-data
-  file.filename = {SHAREPOINT_FILE_NAME}
-  file.content  = {GET_FILE_CONTENT_OUTPUT}
-```
+![SharePoint tetikleyici, filtre ve dosya içeriği alanları](assets/08-input.png)
 
-**8.7 Koruma:** `Get Access Token`, `Parse JSON`, `Upload CSV Data` ve secret okuma adımlarında **Secure Inputs / Secure Outputs** ayarlarını gözden geçirin. HTTP/Premium kullanımı için geçerli lisans şartını kontrol edin. Akışın owner ve co-owner erişimini sınırlandırın; güvenli geçmiş seçeneklerinin tasarım iznini gizlemediğini unutmayın.
+**8.4 — [SharePoint uyarlaması] Dosya baytlarını alın.** **Yes** dalında **SharePoint → Get file content** kartını ekleyip açın. **Site Address:** tetikleyiciyle aynı site. **File Identifier:** tetikleyiciden gelen dinamik **Identifier**; sayısal öğe **ID**'si, dosya adı veya yol değil. Yükleme eşlemesinde **File name with extension** dosya adıdır; **Get file content → File Content** gerçek dosya gövdesidir. Özellikler tetikleyicisi bayt döndürmez. Önceki OneDrive dosya okuma kartını ve kalan OneDrive dinamik başvurularını ancak yeni eşlemeleri tamamlayınca kaldırın. Kartları ve Flow checker'ı yeniden inceleyin.
 
-**8.8 Test ve durum işleme:** Test dosyasını yazın. Flow 2 Run history'de tetikleyiciden yüklemeye kadar tüm adımları kontrol edin. Bir HTTP `2xx` yanıtı ile Purview **Admin Logs içeri alımının** tamamlanması ayrı olaylardır. Hata için yeniden deneme, mükerrer aktarım koruması, başarısız dosya karantinası ve loglama eklemek üretim sertleştirmesidir; laboratuvarda tümü uygulanmış sayılmamalıdır.
+**8.5 — [Şablonun kimlik doğrulaması] Secret ve token kartlarını açın.** Microsoft Learn Azure Key Vault kullanımını önerir. Onaylı bir **Azure Key Vault → Get secret** (veya eşdeğer kasa) kartında kasa/bağlantı ve secret adını seçin; yalnız gerekli secret okuma yetkisini verin. Token alma işlevini yapan içe aktarılmış kartta **Method**, **URI**, **Headers** ve **Body** girişlerini veya eylemin eşdeğer kimlik doğrulama alanlarını açın. Bölüm 7'deki Tenant ID ve App ID ile, çalışma zamanında alınan secret **Value** değerini doğru girdilere bağlayın. İçe aktarılan token sürümünü ve hedef `resource`/`scope` eşlemesini koruyun; form gövdesi kullanılıyorsa özel karakterler doğru URL kodlanmalıdır. Token çıktısından yüklemeye yalnız `access_token` gönderilir. Mevcut ayrıştırma kartı veya ifade varsa onu kullanın; `Parse JSON` ancak yanıt gövdesinden alanı ayırmak için gerekiyorsa eklenir. Token adımı başarısızsa upload çalışmasın.
+
+![Token edinme ve dosya yükleme ayrı işlemlerdir](assets/08-auth.png)
+
+**8.6 — [Şablonun yükleme kartı] HTTP eşlemesini inceleyip dosya kaynağını değiştirin.** Yüklemeyi yapan kartta **Method**, **URI** (ve varsa **Queries**), **Headers** ve **Body** alanlarını sırayla açın. Belgelenen ingestion adresini ve ilgili Job ID'yi doğrulayın. İçe aktarılan kimlik doğrulama ve HTTP gövde eşlemesini koruyun; dosya adı ve içerik kaynaklarını 8.4'teki SharePoint alanlarına bağlayın. Job ID hem URI'ye hem ayrı **Queries** alanına yazılmamalıdır. Bearer başlığı kullanılıyorsa token'ı yalnızca doğrulanmış ingestion hedefinin **Authorization** alanına bağlayın; varsa şablonun eşdeğer kimlik doğrulama alanını çoğaltmayın. Gövde multipart ise dosya alan adı, `filename`, gerçek baytlar ve platformun ürettiği boundary birbirini tutmalıdır. Kart `$multipart` ya da sarmalanmış bir binary çıktı kullanıyorsa mevcut biçimin beklediği değer tipini koruyun. Dosyayı metin adına veya tüm çıktı nesnesinin JSON'una çevirmeyin; zaten Base64 kodlanmış içeriği bir kez daha Base64 yapmayın.
+
+> **Bağımsız PowerShell referansı — ZIP tarifi değildir.** Microsoft'un açık [`sample_script.ps1`](https://raw.githubusercontent.com/microsoft/m365-compliance-connector-sample-scripts/main/sample_script.ps1) kaynağı iki ayrı istek gösterir. İlki tenant'a ait **v1** `/oauth2/token` adresine `POST`, `Content-Type: application/x-www-form-urlencoded` ve `client_id=<APP_ID>`, `client_secret=<VAULT_VALUE>`, `grant_type=client_credentials`, `resource=<VERIFIED_RESOURCE>`, `tenant_id=<TENANT_ID>` kullanır. İkincisi ticari ingestion adresinde `POST /api/signals?jobid=<CONNECTOR_JOB_ID>`, `Authorization: Bearer <ACCESS_TOKEN>` ve `multipart/form-data` gövdesinde adı **`file`** olan dosya parçasını (dosya adı ve baytlar) kullanır. Kod okunmuştur; çalıştırılmamıştır ve ZIP'in aynı kartları, endpoint sürümünü veya hedef kitleyi kullandığını kanıtlamaz. V1 `resource` ile v2 `/oauth2/v2.0/token` `scope` parametrelerini karıştırmayın; hedef kitleyi tahmin etmeyin.
+
+**8.7 — Güvenli geçmiş ve isteğe bağlı hata dalı.** Kasa, token/ayrıştırma, dosya okuma ve yükleme kartlarında **Settings → Secure Inputs / Secure Outputs** seçeneklerini, desteklenen yerlerde, verinin geçtiği tüm kartlar için etkinleştirin. Koşul veya hata dalında değeri tekrar açık çıktıya yazmayın. İsteğe bağlı olarak okuma/token/yüklemeyi bir **Scope** içine alın; ardından ayrı hata **Scope** kartının **Configure run after** ayarında ana kapsam için **has failed / has timed out** seçin. Yalnızca aşama, durum ve güvenli korelasyon kimliğini kaydedin; dosya gövdesi, secret, token ve ham HTTP hata gövdesini eklemeyin. Hata dalı eklemek dosyayı kendiliğinden `Failed` klasörüne taşımaz. Bir gönderimde zaman aşımı, yanıtın kaybı veya belirsiz `5xx` yaşanırsa önce Purview günlüğünü ve tekrar işleme kaydını kontrol edin; körlemesine **Resubmit** yapmayın. Geçici hatalarda sınırlı retry ve mükerrer işleme kontrolünü birlikte tasarlayın.
+
+**8.8 — Kaydedin, etkinleştirin ve iki yerden doğrulayın.** **Save → Flow checker** ile kontrol edin; **Flow overview → Turn on** seçin. Onaylı test ortamındaki `Incoming` klasörüne benzersiz adlı sentetik bir CSV yükleyin. Akış ayrıntılarında **Run history** açıp tetikleyicinin konumunu, filtre dalını, içerik okuma ve token/yükleme kartlarının durumunu sırayla kontrol edin. Güvenli geçmişte gizlenen giriş/çıkış yerine durum, izin verilen tanı işaretleri ve korelasyon bilgisi kullanın. Tanıda token endpoint sürümü ve `resource`/`scope`, tenant/app uyumu, secret süresi, URI/Job ID, multipart yapısı ve bayt eşlemesini ayrı ayrı kontrol edin. Sonra **Purview → Settings → Data connectors → My connectors → ilgili connector → Progress → Download log** ile beklenen satırların alım durumunu doğrulayın. HTTP `2xx`, bağlayıcının her CSV satırını kabul ettiği anlamına gelmez. Test kontrol listesi [12. bölümde](#12-uçtan-uca-test-ve-doğrulama).
 
 ## 9. Power Automate Flow 1: Power Apps → SharePoint
 
-Bu akışın tek görevi Power Apps'ten aldığı **tam CSV metnini** bir dosyaya yazmak ve dosya adını dönmektir. Son sürüm adı `PA_HR_CreateCSV_MultiUser`.
+![Power Apps CSV girdisi ve SharePoint'e yazma akışı](assets/09.png)
 
-1. Power Automate'te **Create → Instant cloud flow** oluşturun; tetikleyici **When Power Apps calls a flow (V2)**.
-2. Tetikleyici girişlerinde **tek bir Text parametresi** tanımlayın: `CSVContent`. Eski tek kullanıcılı `UserPrincipalName`, `ResignationDate`, `LastWorkingDate` ayrı girişleri burada bulunmasın. Tasarımcının otomatik `Text` etiketiyle gösterdiği dinamik içeriği doğru parametreye bağlayın.
-3. **Data Operations → Compose** ekleyip adını `Compose CSVContent` yapın. `Inputs` = tetikleyicideki `CSVContent` **dinamik içeriği**. Eski `concat(...)` formülünü kaldırın.
-4. İkinci Compose: `Compose FileName` içinde örnek ifade:
+`PA_HR_CreateCSV_MultiUser` tam CSV metnini SharePoint'e yazar. Aşağıdaki tasarımcı görünümü temel kart sırasını gösterir; `status` dönüşü ve hata kapsamı ayrıca eklenir.
+
+![Flow 1 tasarımcısı: CSVContent, iki Compose kartı, Create file ve yanıt](assets/09-designer.png)
+
+1. Power Automate'te **Create → Instant cloud flow → When Power Apps calls a flow (V2)** seçin. Tetikleyici kartında **Add an input → Text** ile yalnızca `CSVContent` ekleyin; çalışan ve tarih için ayrı girdiler açmayın.
+2. **Data Operations → Compose** ekleyip `Compose CSVContent` adını verin. **Inputs:** tetikleyicinin `CSVContent` dinamik alanı. İkinci **Compose** kartını `Compose FileName` olarak adlandırın. **Inputs → Expression:**
 
    ```text
    concat('HR_Resignation_',formatDateTime(utcNow(),'yyyyMMdd_HHmmss'),'_',guid(),'.csv')
    ```
 
-5. **SharePoint → Create file:** `Site Address` = müşteri sitesi; `Folder Path` = doğrulanmış Incoming yolu; `File Name` = **Compose FileName → Outputs**; `File Content` = **Compose CSVContent → Outputs**.
-6. **Respond to a Power App or flow:** çıktı tipi `Text`, çıktı adı `filename`, değeri **Compose FileName → Outputs**.
-7. **Save** ve **Flow checker** ile doğrulayın; ilk testte SharePoint'te gerçek `.csv` dosyası oluştuğunu kontrol edin. Dosya adı ve gövdesi için tasarımcıdaki iki benzer `Outputs` etiketini karıştırmayın.
-
-```text
-When Power Apps calls a flow (V2): CSVContent
-  → Compose CSVContent
-  → Compose FileName
-  → SharePoint: Create file
-  → Respond to a Power App or flow: filename
-```
-
-Eski `PA_HR_CreateCSV` (tek kullanıcılı) akışının uygulama formülünde artık kullanılmadığı doğrulandı. Bir süre **disabled yedek** olarak tutup bağımlılık kontrollerinden sonra yaşam döngüsü politikasıyla kaldırın; yanlışlıkla çalışan akışı silmeyin.
+   GUID, aynı saniyedeki ayrı gönderimlerin dosya adlarını ayırır; aynı iş olayının tekrar gönderilmesini önlemez. Dosya adında UPN kullanmayın.
+3. Yapılandırılmış yanıt için üst düzeyde iki **Initialize variable** kartı ekleyin: String `resultStatus` = `error`, String `resultFilename` = boş. Ardından bir **Scope** içinde **SharePoint → Create file** kartını açın. **Site Address** = bölüm 5'teki site; **Folder Path** = seçiciden kitaplıktaki `Incoming`; **File Name** = `Compose FileName → Outputs`; **File Content** = `Compose CSVContent → Outputs`.
+4. Aynı kapsamda, **Create file başarılı olduktan sonra**, **Set variable** kartlarıyla `resultFilename` = `Compose FileName → Outputs`, son olarak `resultStatus` = `created` yapın. Kapsamdan sonra bir hata **Scope** ekleyip **Configure run after** ile yalnız **has failed / has timed out** seçin. Hata dalında `resultStatus` değerini `error`, `resultFilename` değerini boş yapın; gerekiyorsa hassas veri içermeyen hata kategorisi/korelasyon kimliği kaydedin. Zaman aşımında dosyanın yazılıp yazılmadığı belirsiz olabilir; otomatik ikinci yazma yapmayın.
+5. Tek bir **Respond to a Power App or flow** kartı ekleyin. **Configure run after:** Hata kapsamı **is successful** veya **is skipped**. İki **Text** çıktısı tanımlayın: `status` = `resultStatus`, `filename` = `resultFilename`. Uygulama başarısızlıkta formu sıfırlamaz. Yanıt dönmezse ya da çağrı başarısız olursa uygulamanın `IfError` dalı devreye girer. Ele alınmış bir hata koşusunda akışın genel durumu başarılı görünebilir; sonucu `status` ve Create file kartından ayırın.
+6. CSV metnini taşıyan tetikleyici ve kartlarda desteklenen **Secure Inputs / Secure Outputs** ayarlarını kullanın; dosya gövdesinin geçmişte görünmediğini kontrol edin. **Save → Flow checker** ile doğrulayın. Yanıt şeması değişirse uygulamadaki akış başvurusunu güncelleyin. Entegrasyonu kullanıma açmadan önce istemciden gelen CSV'yi yetki, şema, UPN, tarih, boyut ve tekrar kayıt açısından akışta veya güvenilir bir doğrulama katmanında denetleyin. İstemci denetimini erişim kontrolü yerine kullanmayın.
 
 ## 10. Power Apps: çoklu çalışan seçimi ve Power Fx
 
-**10.1 Arayüz:** Canvas app oluşturun. Örneğin `HR_Data_Connector_App`. Office 365 Users bağlantısıyla çalışan arama alanı oluşturun; Combo Box adı `cmbEmployee`, çoklu seçim ayarı (`SelectMultiple`) **true** olsun. Veriyi `Office365Users.SearchUserV2` üzerinden arama kutusuna bağlamak için dönüş şemasını ve tenant erişimini Power Apps tasarımcısında test edin. `UserPrincipalName` alanının gerçekten kayıtlarda dolu olduğunu doğrulayın. İki Date Picker: `dpResignationDate`, `dpLastWorkingDate`; kaydet düğmesi: `btnSave`.
+![Çoklu çalışan seçimi, tarih alanları ve Power Fx](assets/10.png)
 
-**10.2 Flow bağlantısı:** Sol Power Automate panelinden **Add flow** ile `PA_HR_CreateCSV_MultiUser` ekleyin. Eski tek kullanıcılı flow bağlıysa formül referanslarını kontrol etmeden kaldırmayın.
+1. Canvas app oluşturun; örnek ad `HR_Data_Connector_App`. **Office 365 Users** veri bağlantısını ekleyin. Klasik Combo Box'ı `cmbEmployee` olarak adlandırın, `SelectMultiple` ve `IsSearchable` özelliklerini açın. `Items` için başlangıç örneği:
 
-**10.3 btnSave.OnSelect:** Aşağıdaki Power Fx formülü demo yapılandırmasındaki mantığı yansıtır; düzenlenebilir metin `examples/btnSave.OnSelect.powerfx` dosyasındadır. Power Fx yerel ayarında işlev argümanı `,` yerine `;`, ifade ayıracı `;` yerine `;;` gerektirebilir; uygulamanızda **App checker** ile doğrulayın.
+   ```powerfx
+   Office365Users.SearchUserV2({searchTerm: cmbEmployee.SearchText, top: 25}).value
+   ```
+
+   `DisplayName` ile kullanıcıyı, `UserPrincipalName` ile ayırt edici bilgiyi gösterin; **Items** şemasında gerçek UPN alanını Studio'da doğrulayın. Arama, kurumun görünürlük/İK yetkilendirme kurallarının yerine geçmez. Sonuçları yetkili çalışan kapsamıyla sınırlandırın.
+2. İki Date Picker ekleyin: `dpResignationDate`, `dpLastWorkingDate`. Açık etiketler kullanın; boş başlangıç isteniyorsa `DefaultDate = Blank()` ayarlayın. Kaydet düğmesi `btnSave` olsun. Sol **Power Automate → Add flow** üzerinden bölüm 9'daki akışı ekleyin. Studio'da `.Run` çağrısının bir metin parametresi aldığını ve yanıtın `status` ile `filename` alanlarını gösterdiğini kontrol edin.
+3. Aşağıdaki formülü `btnSave.OnSelect` alanına ekleyin ([düzenlenebilir örnek](examples/btnSave.OnSelect.powerfx)). Formül virgüllü Power Fx söz dizimindedir; Türkçe yerel ayarda işlev ayıracı `;`, komut zinciri `;;` olabilir. Formül düzeyinde hata yönetiminin etkin olduğunu ve `IfError` dalını Studio'da doğrulayın.
 
 ```powerfx
-If(
-    CountRows(cmbEmployee.SelectedItems) = 0 ||
-    IsBlank(dpResignationDate.SelectedDate) ||
-    IsBlank(dpLastWorkingDate.SelectedDate) ||
-    dpLastWorkingDate.SelectedDate < dpResignationDate.SelectedDate,
-
-    Notify(
-        "Lütfen çalışan seçimini ve tarih bilgilerini kontrol ediniz.",
-        NotificationType.Error
-    ),
-
-    Set(
-        varCSVContent,
-        "UserPrincipalName,ResignationDate,LastWorkingDate" &
-        Char(13) & Char(10) &
-        Concat(
-            cmbEmployee.SelectedItems,
-            UserPrincipalName & "," &
-            Text(dpResignationDate.SelectedDate, "yyyy-mm-dd") & "T00:00:00Z," &
-            Text(dpLastWorkingDate.SelectedDate, "yyyy-mm-dd") & "T00:00:00Z",
-            Char(13) & Char(10)
-        )
-    );
-
-    IfError(
-        Set(varResult, PA_HR_CreateCSV_MultiUser.Run(varCSVContent)),
-        Notify("CSV oluşturulurken hata oluştu.", NotificationType.Error),
+With(
+    {
+        employees: cmbEmployee.SelectedItems,
+        resignation: dpResignationDate.SelectedDate,
+        lastWorking: dpLastWorkingDate.SelectedDate
+    },
+    If(
+        IsEmpty(employees) || IsBlank(resignation) || IsBlank(lastWorking) ||
+        lastWorking < resignation,
         Notify(
-            "CSV SharePoint'e gönderildi. Purview import sonucunu ayrıca kontrol edin.",
-            NotificationType.Success
-        );
-        Reset(cmbEmployee);
-        Reset(dpResignationDate);
-        Reset(dpLastWorkingDate)
+            "Çalışan seçimini ve tarih sırasını kontrol edin.",
+            NotificationType.Error
+        ),
+        CountIf(
+            employees As employee,
+            IsBlank(employee.UserPrincipalName) ||
+            !IsMatch(employee.UserPrincipalName, Match.Email) ||
+            "," in employee.UserPrincipalName || Char(34) in employee.UserPrincipalName ||
+            Char(13) in employee.UserPrincipalName || Char(10) in employee.UserPrincipalName
+        ) > 0 ||
+        CountRows(Distinct(employees As employee, Lower(employee.UserPrincipalName))) < CountRows(employees),
+        Notify(
+            "Boş, geçersiz veya yinelenen bir çalışan kimliği var.",
+            NotificationType.Error
+        ),
+        With(
+            { eol: Char(13) & Char(10) },
+            With(
+                {
+                    csv: "UserPrincipalName,ResignationDate,LastWorkingDate" & eol &
+                        Concat(
+                            employees As employee,
+                            employee.UserPrincipalName & "," &
+                            Text(resignation, "[$-en-US]yyyy-mm-dd", "en-US") & "T00:00:00Z," &
+                            Text(lastWorking, "[$-en-US]yyyy-mm-dd", "en-US") & "T00:00:00Z",
+                            eol
+                        )
+                },
+                IfError(
+                    With(
+                        { result: PA_HR_CreateCSV_MultiUser.Run(csv) },
+                        If(
+                            result.status = "created" && !IsBlank(result.filename),
+                            Notify(
+                                "CSV SharePoint'e yazıldı. Purview sonucunu ayrıca doğrulayın.",
+                                NotificationType.Success
+                            );
+                            Reset(cmbEmployee);
+                            Reset(dpResignationDate);
+                            Reset(dpLastWorkingDate);
+                            true,
+                            Notify(
+                                "CSV yazma başarısı doğrulanamadı. Tekrar denemeden önce akışı kontrol edin.",
+                                NotificationType.Error
+                            );
+                            false
+                        )
+                    ),
+                    Notify(
+                        "Akıştan yanıt alınamadı. Tekrar denemeden önce dosya ve akış geçmişini kontrol edin.",
+                        NotificationType.Error
+                    );
+                    false
+                )
+            )
+        )
     )
 )
 ```
 
-**Neden `SelectedItems`?** `cmbEmployee.Selected` ilk/tek seçili kaydı alır ve çoklu seçimin diğer kullanıcılarını kaybettirir. `SelectedItems` bir tablodur; `Concat` her çalışan için ayrı CSV satırı üretir. `CountRows` boş seçim denetimi yapar. Bütün seçili çalışanlara **aynı** istifa ve son çalışma tarihleri uygulanır; çalışan başına tarih gerekiyorsa veri modelini genişletin.
+`SelectedItems` tüm seçimleri içerir; tek kayıt döndüren `Selected` kullanılmaz. `Concat` her kullanıcı için ayrı satır üretir; bu örnekte seçilenlere aynı tarihler uygulanır. `Match.Email` muhafazakâr bir istemci denetimidir, Entra eşleşmesi veya yetki kanıtı değildir; kurumunuzun geçerli UPN biçimini doğrulayın. Virgül, tırnak ve satır sonları burada kaçışlanmak yerine reddedilir. Akıştaki doğrulama ve `LastWorkingDate` sınırı ayrıca uygulanmalıdır. Uygulama sadece `created` ve dolu `filename` ile formu sıfırlar; bu durum yalnız SharePoint yazmasını ifade eder. Eşzamanlı yeniden tıklamaları engellemek için gerekirse çağrı sırasında düğmeyi devre dışı bırakın; gerçek mükerrer işleme kontrolünü akışta yapın.
 
-**Güvenlik / iş kuralları:** Bu örnek demo kodu sadece temel tarihi ve boş seçimi kontrol eder. Üretimde UPN doğrulaması, benzersiz kayıt kontrolü, CSV escaping, son çalışma tarihi sınırı, alan uzunluğu, sunucu tarafında yetkilendirme ve kayıt onayı ekleyin. Kullanıcıdan gelen CSV içeriğine **güvenmeyin**; Flow 1 veya ayrık doğrulama katmanında denetim gerçekleştirin. UI'da bildirilen başarı yalnızca **Flow 1 dönüşünü** gösterir, Purview kabulünü değil.
-
-**10.4 Yayımlama:** **Save → App checker → Publish this version**. Publish ile uygulamanın güncel sürümü kullanılabilir hâle gelir; otomatik olarak herkese paylaşılmış sayılmaz.
+**Kaydetme ve yayımlama:** Kendi onaylı ortamınızda **Save → App checker → Publish this version** ile yayımlayın. Yayımlamak tek başına kullanıcıya erişim vermez.
 
 ## 11. Kullanıcı paylaşımı ve run-only yetkileri
 
-1. Power Apps → **Apps** → uygulama → **Share**: yetkili İK personelini seçin; rol **User**, **Co-owner değil**. Bu kişi uygulamayı kullanabilir ama tasarımı düzenleyemez.
-2. Power Automate → `PA_HR_CreateCSV_MultiUser` → **Details / Run-only users**: ilgili kişiye çalıştırma yetkisi verin. Kullanılan SharePoint bağlantısının **Use this connection** (onaylı servis/işletim hesabı) mı, **Provided by run-only user** mı olacağını risk değerlendirmesine göre seçin. Birinci seçenek için akış izinlerini ve bağlantı sahibinin yetkilerini sıkı denetleyin; son kullanıcıya SharePoint klasörü açmayı varsayılan yapmayın.
-3. Office 365 Users ve diğer app bağlantılarında ilk açılış onayı istenebilir. Kullanıcının görmesi gereken izinleri doğrulayıp onaylatın; bu izin ekranı otomatik olarak Purview yönetici hakkı vermez.
-4. Kullanıcı hesabıyla uygulamayı açıp **test kimlikleriyle** Flow 1 ve Flow 2 zincirini doğrulayın; yönetici ekranındaki başarılı test son kullanıcı deneyiminin kanıtı sayılmaz.
-5. App bağlantılarında ve Flow Owners/Run-only users alanlarında **gereksiz Co-owner** veya geniş grupları kaldırın. Flow 2 yüklemesi servis hesabı bağlantısıyla gerçekleştirilmelidir; her İK kullanıcısına Secret veya Purview yönetici hakkı verilmemelidir.
+![Canvas uygulaması ve run-only erişiminin ayrılması](assets/11.png)
 
-Laboratuvarda bir kullanıcı için run-only yetki ve SharePoint bağlantı seçimi ekranları yapılandırıldı; o kullanıcının **tam gönderim ve Purview sonucunu kendi oturumunda** doğrulayan son test kanıtı mevcut değildir.
+1. **Power Apps → Apps → ilgili uygulama → Share**: yalnız onaylı İK kullanıcı/gruplarını **User** olarak ekleyin, **Co-owner** yapmayın.
+2. **Power Automate → My flows → Flow 1 → Details → Run-only users → Edit**: belirlenen kullanıcı veya gruplara yalnız çalıştırma hakkı verin. SharePoint bağlantısı için **Use this connection** kullanılıyorsa onaylı bağlantı sınırlı alana yazabilmeli; **Provided by run-only user** seçilirse kullanıcı kendi bağlantısını ve gerekli SharePoint erişimini sağlamalıdır. Yönetici hesabının geniş bağlantısını paylaşmayın.
+3. Office 365 Users bağlantısı için ilk açılışta kullanıcı onayı gerekebilir. Onay kapsamını ve uygulamadaki arama yetkisini kontrol edin. Flow 2 dosya tetikleyicilidir; uygulama kullanıcısına Flow 2 sahipliği, kasa erişimi veya Purview yönetici yetkisi verilmez.
+4. Uygulamayı yetkili bir test kullanıcısının oturumunda sınayın. Yetkisiz kullanıcıyla erişim ve gönderim kısıtlarını ayrıca doğrulayın; yalnız uygulama sahibinin koşusuyla yetinmeyin.
 
-## 12. Uçtan uca test ve kanıtlar
+## 12. Uçtan uca test ve doğrulama
 
-İdeal test sırası:
+![Uygulama, SharePoint, Purview ve IRM doğrulama noktaları](assets/12.png)
 
-| Adım | Beklenen gözlem | Başarının anlamı |
-| --- | --- | --- |
-| 1. Uygulama | İki veya daha fazla test kullanıcısı seçilir | UI çoklu seçim çalışıyor |
-| 2. Power Fx | CSV başlığı + seçilen kişi sayısı kadar satır | Veri dönüştürme doğru |
-| 3. Flow 1 | Run history `Succeeded` | Flow 1 çalıştı |
-| 4. SharePoint | Incoming'de UTF-8 `.csv` dosyası | Dosya yazıldı |
-| 5. Flow 2 | Trigger, Get file content, token ve upload adımları incelenir | Yükleme süreci çalıştı |
-| 6. Purview | Connector Admin Logs: `Succeeded`, `Records saved=N`, `Records skipped=0` | Connector N kaydı kabul etti |
-| 7. IRM | İlgili etkin politika ve risk senaryosu ayrı test edilir | Sadece bu aşama IRM davranışını kanıtlar |
+Gerçek çalışanlar için sahte ayrılış olayı göndermeyin. Ayrı, onaylı bir test ortamı ve o ortamdaki sentetik test hesaplarıyla başlayın; CSV yer tutucuları çalıştırılabilir veri değildir.
 
-**Gerçek test kanıtı (laboratuvar):**
+| Kontrol noktası | Ne doğrulanır? |
+| --- | --- |
+| Power Apps | Çoklu seçimde başlık ve seçilen çalışan sayısı kadar satır oluşur; eksik seçim, mükerrer UPN ve ters tarih reddedilir. |
+| Flow 1 ve SharePoint | `status = created` ve dolu `filename` ile `Incoming`'deki özgün dosya eşleşir. Yazma engelinde form sıfırlanmaz, hassas veri günlükte görünmez. |
+| Flow 2 | `Incoming` altındaki doğrudan `.csv` işlenir; klasör, alt klasördeki dosya ve farklı uzantı gönderilmez. İzinli geçmişte dosya okuma, token ve yükleme durumları ayrıdır. |
+| Purview | **Settings → Data connectors → My connectors → connector → Progress → Download log** yolunda kayıt işleme sonucu, beklenen satırlarla karşılaştırılır. Atlanan satırlar varsa şema, UPN ve tarih eşlemesini inceleyin. |
+| IRM | Gerekliyse politika kapsamı, sinyaller ve uyarı koşulları ayrı onaylı senaryoda incelenir. Uyarı çıkmaması tek başına CSV içeri alım hatası değildir. |
 
-```text
-Import completion: 2026-12-09 07:23:36 UTC
-Import status:     Succeeded
-Data type:         Employee resignation
-Records saved:     4
-Records skipped:   0
-```
-
-Çoklu seçimden önceki iki tek kayıt aktarımının da 9 Aralık 2026 tarihinde `Succeeded` olduğu görülmüştür; her birinde bir kayıt kaydedilmiş, sıfır kayıt atlanmıştır. **Üretim SLA'sı, veri yaşam döngüsü, lisans yeterliliği ve IRM alarm üretimi** bu testlerle kanıtlanmış değildir.
-
-**Test verisi uyarısı:** Gerçek çalışanlara **sahte istifa olayı** göndermeyin. Üretim connector'ına bağlı testler gerçek politika etkileri yaratabilir. Ayrı test ortamı, sentetik kullanıcılar ve müşteri onayı kullanın.
+Olumsuz senaryoları da planlayın: hatalı CSV başlığı, yetkisiz kullanıcı, kasa erişim hatası ve sonucu belirsiz zaman aşımı. Yeniden gönderimden önce dosya ve Purview durumunu karşılaştırın. Test kanıtı saklanacaksa yalnız yetkili depoda ve kişisel verilerden arındırılmış olarak tutun.
 
 ## 13. Sık karşılaşılan hatalar
 
-| Belirti | Olası neden | Tanı / düzeltme |
-| --- | --- | --- |
-| Dört kişi seçildi, CSV'de tek satır | `cmbEmployee.Selected` kullanılmış | `SelectedItems` + `Concat` ile her kayıt için satır üretin. |
-| Compose `Inputs is required` | Dinamik içerik eklenmemiş | `CSVContent` alanını seçip **Add** ile Inputs'a yerleştirin. |
-| Tetikleyicide iki Text parametresi | Kopya flow'un eski parametresi kalmış | Sadece bir `CSVContent` girişi bırakın; uygulama bağlantısını yenileyin. |
-| Create file doğru isim ama yanlış içerik | İki `Outputs` kaynağı karışmış | Dosya adı = Compose FileName; içerik = Compose CSVContent. |
-| CSV düzgün ama import yok | Flow 2 tetiklenmedi / yanlış klasör | Trigger'ın site/library/folder kapsamını ve Run history'yi kontrol edin. |
-| Flow 2 dosya içeriği boş | Tetikleyici properties ile yetinilmiş | SharePoint `Get file content` ve Identifier alanını kullanın. |
-| OAuth 401 / 403 | Secret, izin, tenant, resource/scope veya consent hatalı | Token çağrısının sürümünü, app izinlerini ve secret süre sonunu kontrol edin. |
-| Multipart `Enter a valid JSON` | Body'nin dinamik ifadeleri veya JSON gövdesi bozuk | `$multipart` gövdesini geçerli yapı ve dinamik içeriklerle yeniden kurun. |
-| Flow lisans uyarısı | HTTP Premium aksiyonları için lisans eksik | Power Automate lisans modelini tenant yöneticisiyle doğrulayın. |
-| Connector'da lisans uyarısı | IRM/Purview abonelik önkoşulu karşılanmıyor olabilir | İlgili resmî lisans koşullarını teyit edin; başarılı import lisans uyumunu kanıtlamaz. |
-| Kullanıcı uygulamayı açar ama gönderemez | Run-only izni / bağlantı bağlamı eksik | Kullanıcı rolünü, run-only kaydını ve bağlantı sahibini kontrol edin. |
-| Excel'de tarih kırpılmış görünüyor | Sütun genişliği veya yerel CSV yorumlama | Düz metin olarak tam ISO değeri kontrol edin. |
+![Belirti, neden ve düzeltme rehberi](assets/13.png)
 
-## 14. Müşteri tenant'ına taşıma / ALM
+| Belirti | Önce ne kontrol edilir? |
+| --- | --- |
+| Çoklu seçimde tek satır var | `SelectedItems` ve `Concat` kullanıldığını kontrol edin. |
+| Compose giriş boş / hatalı | `CSVContent` dinamik içeriği **Inputs** alanına bağlı mı? İki **Outputs** kartı karışmış mı? |
+| `.Run` argümanı veya sonuç alanı bulunmuyor | Flow 1 tek Text giriş almalı; yanıt `status` ile `filename` içermeli. Akış başvurusunu uygulamada yenileyin. |
+| CSV yazıldı ama Flow 2 koşusu yok | Akış açık mı? Site, kitaplık ve klasör aynı mı? Tetikleyici filtresi yeni dosyayı dışlıyor mu? |
+| Get file content hata veriyor | Aynı site, tetikleyicinin **Identifier** alanı, okuma yetkisi ve eski OneDrive başvurularını kontrol edin. |
+| Token isteği `invalid_client`/`invalid_resource` veriyor | Yanlış tenant/app, süresi bitmiş secret, **Value** yerine Secret ID veya v1 `resource` / v2 `scope` uyumsuzluğunu ayırın. Geniş Graph izni ekleyerek çözmeye çalışmayın. |
+| Upload isteği reddediliyor | URI, Job ID, token hedefi, dosya içerik türü ve mevcut gövde eşlemesini kontrol edin. Multipart ise boundary ve gerçek baytları doğrulayın. |
+| Yükleme HTTP düzeyinde başarılı, satır kabulü görünmüyor | Purview günlüğünü ve eşleştirmeyi kontrol edin; zaman aşımında veya gecikmede hemen tekrar göndermeyin. |
+| Uygulama açılıyor ama gönderemiyor | User ve run-only erişimini, bağlantının kime ait olduğunu ve geçerli lisans koşullarını kontrol edin. |
+| Tarih Excel'de kırpılmış görünüyor | Dosyayı düz metin olarak açıp ayıracı ve tam ISO 8601 değerini kontrol edin. |
 
-**Bir ZIP'i içeri aktarmak tek başına tüm sistemi taşımaz.** Canvas App + iki cloud flow, **Power Platform Solution** ile taşınabilecek temel bileşenlerdir; SharePoint, Entra uygulama kaydı, secret, Purview connector ve tenant'a özgü Job ID ayrıca müşteri ortamında yapılandırılmalıdır.
+## 14. İşletim, güvenlik ve sınırlamalar
 
-1. **Kaynakta hazırlık:** [Power Apps → Solutions](https://make.powerapps.com/) → **New solution**. Örnek ad `HR_DataConnector_Solution`. Yayımcı/prefix/versiyon belirleyin. Canvas app ve iki akışı çözüm içine alın; bağımlılıkları kontrol edin.
-2. **Parametreleri ayırın:** `SharePointSite`, kitaplık/klasör, tenant/app/Job ID, ingestion URI gibi ortam bağımlı değerleri uygun **environment variable** ve **connection reference** üzerinden yönetin. Secret değerleri düz metin environment variable olmamalıdır.
-3. **Kaynakta test:** Çözüm içindeki Flow 1/Flow 2 bağlantılarını, çağrılan `.Run` eylemini, SharePoint dosya yolunu ve App checker'ı yeniden doğrulayın. Yedek/snapshot alın.
-4. **Export:** Solutions → ilgili solution → **Export**. Geliştirme için unmanaged, test/üretim dağıtımı için kuruluşun ALM standardına uygun managed paket düşünün. Bu paket **bu depoda yer almamaktadır**.
-5. **Hedefte ön kurulum:** Müşteri ortamında SharePoint site/kitaplık/Incoming, Entra app registration ve güvenli credential, Purview HR connector ve hedef Job ID oluşturun.
-6. **Import:** Hedef [Power Apps](https://make.powerapps.com) environment'ında Solutions → **Import solution** → paketi seçin. İstenen connection reference ve environment variable değerlerini **müşteri ortamına ait** kaynaklara bağlayın.
-7. **Son doğrulama:** Flow 2 trigger klasörünü ve Purview endpoint/Job ID'yi, Flow 1'in dosya adı/gövde kaynaklarını, Canvas App `PA_HR_CreateCSV_MultiUser.Run(...)` referansını ve çevresel bağlantıları kontrol edin; akışları etkinleştirin, uygulamayı publish edin.
-8. **Paylaşım:** Run-only kullanıcıları ve uygulama User izinlerini **hedefte yeniden** verin. Kullanıcılarla sentetik veri testi yapın, Purview Admin Logs sonucunu kaydedin.
-9. **Canlıya geçiş / rollback:** Yetki onayı, log izleme, eski yapıların sonlandırılması ve geri dönüş planı ile ilerleyin. Kaynak tenant secret ve gerçek CSV'lerini export/paket içine koymayın.
+![İşletim, erişim güvenliği ve tekrar işleme kontrolleri](assets/14.png)
 
-Yol haritası ve teknik ayrıntılar için Microsoft'un [Solution concepts](https://learn.microsoft.com/en-us/power-platform/alm/solution-concepts-alm) ve [connection references / environment variables](https://learn.microsoft.com/en-us/power-platform/alm/conn-ref-env-variables-build-tools) belgelerine bakın.
+- **Veri yaşam döngüsü:** KVKK ve kurum sınıflandırmasına göre kitaplık, günlük, akış geçmişi ve connector verisinin erişimini ve saklama süresini belirleyin. Depoya yalnız yer tutuculu örnekleri ekleyin.
+- **Yetki ve secret rotasyonu:** Bağlantı ile akış sahiplerini sınırlayın; güvenli girdi/çıktı ayarlarını yeniden kontrol edin. Secret süresi dolmadan yenileyip çalıştığını sınayın, ardından eskisini iptal edin.
+- **Tekrar işleme:** Dosya adına eklenen GUID yalnız dosya adını benzersiz kılar. Kalıcı bir işleme kaydında dosya ve gerekiyorsa iş olayı anahtarıyla tekrarları denetleyin. Zaman aşımında kayıt sonucunu araştırmadan yeniden yüklemeyin.
+- **Durum ve karantina:** SharePoint yazması, HTTP sonucu, Purview kabulü ve IRM değerlendirmesi için ayrı durumlar izleyin. `Processed`/`Failed` hareketi yerleşik değildir; gerekirse ayrı kurallar ve dar yetkilerle tasarlayın. HTTP başarısını tek başına `Processed` ölçütü yapmayın.
+- **Üretime hazırlık:** İstemci verisini güvenilir katmanda doğrulayın. Alarm kapsamı, lisanslar, olay müdahalesi ve görev sahipleri onaylanmadan gerçek İK verisi kullanmayın. Bu rehber hazır çalışan bir akış tanımı veya üretim işletim garantisi değildir.
 
-## 15. Üretim güvenliği, işletim ve sınırlamalar
+## 15. Kaynaklar
 
-**Zorunlu kontroller:**
+![Microsoft Learn, GitHub şablonu ve kaynak kod başvuruları](assets/15.png)
 
-- Gerçek HR verisini KVKK/kurum veri sınıflandırma politikasına göre işleyin; test CSV'si dahi hassas olabilir. GitHub deposunda yalnızca sentetik örnek tutun.
-- HTTP aksiyonlarının ve secret okuma adımlarının giriş/çıkışlarını gizleyin, akış sahipliğini sınırlandırın, credential rotasyonu ve acil iptal süreci kurun.
-- Flow 1'de istemciden gelen CSV'yi yeniden doğrulayın; UPN ve tarih geçerliliğini, dosya boyutunu, satır sayısını, tekrar yüklemeyi ve kötü amaçlı veri girişlerini kontrol edin.
-- Aynı dosyanın tekrar tetiklenmesini engelleyen idempotency anahtarı, hata durumunda karantina/yeniden deneme, `Processed`/`Failed` dosya hareketi, bildirim ve korelasyonlu uygulama/akış/connector loglarını tasarlayın.
-- Başarılı Flow 1 mesajını **"Purview içeri alındı"** olarak göstermeyin. Purview Admin Logs'tan doğrulanmış sonuçlarla ayrı durum takibi kurun.
-- Kullanıcıların hangi istifa olaylarını hangi onayla gireceğini belirleyin. Test ve üretim ortamı ayrımı uygulayın.
-- IRM politikalarını, izleme kapsamını ve lisansları uyumluluk ekibiyle ayrıca onaylayın. İçeri alınan HR veri sinyali tek başına IRM politikası/alarmı oluşturmaz.
+- Microsoft Learn — [Set up a connector to import HR data](https://learn.microsoft.com/en-us/purview/import-hr-data): CSV, connector, **Adım 5** izleme ve **Adım 7** OneDrive şablon kurulumu. SharePoint kartları bu rehberin uyarlamasıdır.
+- Microsoft GitHub — [ImportHRDataforIRM.zip](https://github.com/microsoft/m365-compliance-connector-sample-scripts/blob/main/ImportHRDataforIRM.zip) ve [örnekler deposu](https://github.com/microsoft/m365-compliance-connector-sample-scripts): resmî paketin konumu. İç eylem/kart ayrıntıları burada doğrulanmadı.
+- Microsoft GitHub — [`sample_script.ps1` kaynak kodu](https://raw.githubusercontent.com/microsoft/m365-compliance-connector-sample-scripts/main/sample_script.ps1): token ve multipart yükleme sözleşmesi için ayrı PowerShell referansı; kaynak okundu, betik çalıştırılmadı.
+- Microsoft Learn — [Entra uygulama kaydı](https://learn.microsoft.com/en-us/entra/identity-platform/quickstart-register-app), [uygulama kimlik bilgileri](https://learn.microsoft.com/en-us/entra/identity-platform/how-to-add-credentials) ve [SharePoint bağlayıcısı](https://learn.microsoft.com/en-us/connectors/sharepointonline/).
+- Microsoft Learn — [IRM yapılandırması](https://learn.microsoft.com/en-us/purview/insider-risk-management-configure), [canvas uygulamasını paylaşma](https://learn.microsoft.com/en-us/power-apps/maker/canvas-apps/share-app) ve [uygulama kaynaklarını paylaşma](https://learn.microsoft.com/en-us/power-apps/maker/canvas-apps/share-app-resources).
+- GitHub Docs — [Depoya dosya ekleme](https://docs.github.com/en/repositories/working-with-files/managing-files/adding-a-file-to-a-repository?platform=windows).
 
-**Bu depoda bulunmayanlar:** gerçek flow definition/solution ZIP; gerçek tenant URL/Job ID; Entra secret; kişisel UPN kayıtları; yönetim ekranı görüntüleri; müşteri için doğrudan çalıştırılabilir API şablonu; otomatik `Processed`/`Failed` yönetimi. Bunların hiçbiri hazır/uygulanmış gibi sunulmuyor.
-
-## 16. Kaynaklar
-
-- Microsoft Learn — [Set up a connector to import HR data](https://learn.microsoft.com/en-us/purview/import-hr-data) (CSV şeması, Entra app, connector, import adımları)
-- Microsoft Learn — [Insider Risk Management configuration and licensing](https://learn.microsoft.com/en-us/purview/insider-risk-management-configure)
-- Microsoft Learn — [Share a canvas app with your organization](https://learn.microsoft.com/en-us/power-apps/maker/canvas-apps/share-app)
-- Microsoft Learn — [Share resources used by canvas apps](https://learn.microsoft.com/en-us/power-apps/maker/canvas-apps/share-app-resources)
-- Microsoft Learn — [Power Platform solution concepts](https://learn.microsoft.com/en-us/power-platform/alm/solution-concepts-alm)
-- Microsoft GitHub — [m365-compliance-connector-sample-scripts](https://github.com/microsoft/m365-compliance-connector-sample-scripts)
-
----
-
-**GitHub'a yükleme yönergesi:** [GITHUB_YUKLEME.md](GITHUB_YUKLEME.md). Bu doküman toplulukla paylaşılabilir mimari ve yapılandırma anlatımıdır; Microsoft tarafından resmî olarak desteklenen yeni bir ürün/sürüm olduğu iddia edilmez. Kapak görseli, çalışma sahibi tarafından sağlanan hazırlanmış görseldir.
+GitHub'da yayımlamayı planlıyorsanız [GitHub'a yükleme yönergesini](GITHUB_YUKLEME.md) izleyin.

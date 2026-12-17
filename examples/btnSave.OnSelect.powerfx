@@ -1,29 +1,68 @@
-// Demo: tüm seçilen çalışanlara aynı tarihler uygulanır.
-// Power Fx yerel ayarı separator değişikliği gerektirebilir.
-// Başarı bildirimi Flow 1 / SharePoint kaydını ifade eder, Purview importunu değil.
-If(
-    CountRows(cmbEmployee.SelectedItems) = 0 ||
-    IsBlank(dpResignationDate.SelectedDate) ||
-    IsBlank(dpLastWorkingDate.SelectedDate) ||
-    dpLastWorkingDate.SelectedDate < dpResignationDate.SelectedDate,
-    Notify("Lütfen çalışan seçimini ve tarih bilgilerini kontrol ediniz.", NotificationType.Error),
-    Set(
-        varCSVContent,
-        "UserPrincipalName,ResignationDate,LastWorkingDate" & Char(13) & Char(10) &
-        Concat(
-            cmbEmployee.SelectedItems,
-            UserPrincipalName & "," &
-            Text(dpResignationDate.SelectedDate, "yyyy-mm-dd") & "T00:00:00Z," &
-            Text(dpLastWorkingDate.SelectedDate, "yyyy-mm-dd") & "T00:00:00Z",
-            Char(13) & Char(10)
+With(
+    {
+        employees: cmbEmployee.SelectedItems,
+        resignation: dpResignationDate.SelectedDate,
+        lastWorking: dpLastWorkingDate.SelectedDate
+    },
+    If(
+        IsEmpty(employees) || IsBlank(resignation) || IsBlank(lastWorking) ||
+        lastWorking < resignation,
+        Notify(
+            "Çalışan seçimini ve tarih sırasını kontrol edin.",
+            NotificationType.Error
+        ),
+        CountIf(
+            employees As employee,
+            IsBlank(employee.UserPrincipalName) ||
+            !IsMatch(employee.UserPrincipalName, Match.Email) ||
+            "," in employee.UserPrincipalName || Char(34) in employee.UserPrincipalName ||
+            Char(13) in employee.UserPrincipalName || Char(10) in employee.UserPrincipalName
+        ) > 0 ||
+        CountRows(Distinct(employees As employee, Lower(employee.UserPrincipalName))) < CountRows(employees),
+        Notify(
+            "Boş, geçersiz veya yinelenen bir çalışan kimliği var.",
+            NotificationType.Error
+        ),
+        With(
+            { eol: Char(13) & Char(10) },
+            With(
+                {
+                    csv: "UserPrincipalName,ResignationDate,LastWorkingDate" & eol &
+                        Concat(
+                            employees As employee,
+                            employee.UserPrincipalName & "," &
+                            Text(resignation, "[$-en-US]yyyy-mm-dd", "en-US") & "T00:00:00Z," &
+                            Text(lastWorking, "[$-en-US]yyyy-mm-dd", "en-US") & "T00:00:00Z",
+                            eol
+                        )
+                },
+                IfError(
+                    With(
+                        { result: PA_HR_CreateCSV_MultiUser.Run(csv) },
+                        If(
+                            result.status = "created" && !IsBlank(result.filename),
+                            Notify(
+                                "CSV SharePoint'e yazıldı. Purview sonucunu ayrıca doğrulayın.",
+                                NotificationType.Success
+                            );
+                            Reset(cmbEmployee);
+                            Reset(dpResignationDate);
+                            Reset(dpLastWorkingDate);
+                            true,
+                            Notify(
+                                "CSV yazma başarısı doğrulanamadı. Tekrar denemeden önce akışı kontrol edin.",
+                                NotificationType.Error
+                            );
+                            false
+                        )
+                    ),
+                    Notify(
+                        "Akıştan yanıt alınamadı. Tekrar denemeden önce dosya ve akış geçmişini kontrol edin.",
+                        NotificationType.Error
+                    );
+                    false
+                )
+            )
         )
-    );
-    IfError(
-        Set(varResult, PA_HR_CreateCSV_MultiUser.Run(varCSVContent)),
-        Notify("CSV oluşturulurken hata oluştu.", NotificationType.Error),
-        Notify("CSV SharePoint'e gönderildi. Purview import sonucunu ayrıca kontrol edin.", NotificationType.Success);
-        Reset(cmbEmployee);
-        Reset(dpResignationDate);
-        Reset(dpLastWorkingDate)
     )
 )
