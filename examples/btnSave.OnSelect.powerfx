@@ -1,0 +1,29 @@
+// Demo: tüm seçilen çalışanlara aynı tarihler uygulanır.
+// Power Fx yerel ayarı separator değişikliği gerektirebilir.
+// Başarı bildirimi Flow 1 / SharePoint kaydını ifade eder, Purview importunu değil.
+If(
+    CountRows(cmbEmployee.SelectedItems) = 0 ||
+    IsBlank(dpResignationDate.SelectedDate) ||
+    IsBlank(dpLastWorkingDate.SelectedDate) ||
+    dpLastWorkingDate.SelectedDate < dpResignationDate.SelectedDate,
+    Notify("Lütfen çalışan seçimini ve tarih bilgilerini kontrol ediniz.", NotificationType.Error),
+    Set(
+        varCSVContent,
+        "UserPrincipalName,ResignationDate,LastWorkingDate" & Char(13) & Char(10) &
+        Concat(
+            cmbEmployee.SelectedItems,
+            UserPrincipalName & "," &
+            Text(dpResignationDate.SelectedDate, "yyyy-mm-dd") & "T00:00:00Z," &
+            Text(dpLastWorkingDate.SelectedDate, "yyyy-mm-dd") & "T00:00:00Z",
+            Char(13) & Char(10)
+        )
+    );
+    IfError(
+        Set(varResult, PA_HR_CreateCSV_MultiUser.Run(varCSVContent)),
+        Notify("CSV oluşturulurken hata oluştu.", NotificationType.Error),
+        Notify("CSV SharePoint'e gönderildi. Purview import sonucunu ayrıca kontrol edin.", NotificationType.Success);
+        Reset(cmbEmployee);
+        Reset(dpResignationDate);
+        Reset(dpLastWorkingDate)
+    )
+)
